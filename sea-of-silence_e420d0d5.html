@@ -1,0 +1,2078 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>失语之海 — Sea of Silence</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=ZCOOL+QingKe+HuangYou&family=Ma+Shan+Zheng&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #0a0e1a; overflow: hidden; width: 100vw; height: 100vh; display: flex; align-items: center; justify-content: center; font-family: 'ZCOOL QingKe HuangYou', cursive; }
+  canvas { image-rendering: pixelated; image-rendering: crisp-edges; display: block; cursor: none; }
+  #ui-overlay {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 10;
+  }
+  #intro-screen {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 100;
+    background: #060a14; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    transition: opacity 1.5s ease;
+  }
+  #intro-screen.hidden { opacity: 0; pointer-events: none; }
+  #intro-screen h1 {
+    font-family: 'Ma Shan Zheng', cursive; font-size: 64px; color: #4a7a9b;
+    text-shadow: 0 0 40px rgba(74,122,155,0.4); margin-bottom: 20px; letter-spacing: 12px;
+  }
+  #intro-screen p {
+    color: #3a5a7a; font-size: 16px; max-width: 500px; text-align: center; line-height: 2;
+    margin-bottom: 40px;
+  }
+  #intro-screen .start-btn {
+    color: #6a9abb; border: 1px solid #3a5a7a44; padding: 12px 48px; font-family: inherit;
+    font-size: 18px; background: transparent; cursor: pointer; pointer-events: all;
+    transition: all 0.3s; letter-spacing: 4px;
+  }
+  #intro-screen .start-btn:hover { background: #4a7a9b22; border-color: #4a7a9b88; }
+  #intro-screen .controls {
+    margin-top: 30px; color: #2a4a6a; font-size: 13px; line-height: 2;
+  }
+  #end-screen {
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 100;
+    background: #0a0e1a; display: none; flex-direction: column; align-items: center; justify-content: center;
+    opacity: 0; transition: opacity 2s ease;
+  }
+  #end-screen.show { display: flex; opacity: 1; }
+  #end-screen h1 { font-family: 'Ma Shan Zheng', cursive; font-size: 48px; color: #e8a44a; margin-bottom: 20px; }
+  #end-screen p { color: #a08060; font-size: 16px; line-height: 2; text-align: center; }
+</style>
+</head>
+<body>
+
+<div id="intro-screen">
+  <h1>失语之海</h1>
+  <p>
+    这里曾是一座热闹的海边小镇。<br>
+    当人们不再说出真实的感受，<br>
+    整座小镇便慢慢沉入了<br>
+    由未说出口的话凝结而成的海。<br><br>
+    你是一个拥有情绪能力的女孩。<br>
+    去吧，让被压抑的声音重新被听见。
+  </p>
+  <button class="start-btn" onclick="startGame()">潜 入 深 海</button>
+  <div class="controls">
+    WASD / 方向键 移动 &nbsp;|&nbsp; 空格 跳跃<br>
+    1 温暖 &nbsp;|&nbsp; 2 冷静 &nbsp;|&nbsp; 3 勇气
+  </div>
+</div>
+
+<div id="end-screen">
+  <h1>谢谢你愿意听</h1>
+  <p id="end-stats"></p>
+</div>
+
+<canvas id="game"></canvas>
+
+<script>
+// ============================================================
+// GAME ENGINE CORE
+// ============================================================
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+// Responsive scaling
+let SCALE = 3;
+const BASE_W = 320, BASE_H = 240;
+function resize() {
+  const sw = window.innerWidth, sh = window.innerHeight;
+  SCALE = Math.max(1, Math.min(Math.floor(sw / BASE_W), Math.floor(sh / BASE_H)));
+  canvas.width = BASE_W * SCALE;
+  canvas.height = BASE_H * SCALE;
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener('resize', resize);
+resize();
+
+// Offscreen buffer for pixel-perfect rendering
+const buf = document.createElement('canvas');
+buf.width = BASE_W; buf.height = BASE_H;
+const bctx = buf.getContext('2d');
+bctx.imageSmoothingEnabled = false;
+
+// ============================================================
+// HIGH-RES TEXT QUEUE (rendered on main canvas, not pixel buffer)
+// ============================================================
+const textQueue = [];
+function queueText(text, bufX, bufY, color, fontSize, align, alpha, shadow, fontFamily) {
+  textQueue.push({ text, bufX, bufY, color, fontSize: fontSize || 14, align: align || 'center', alpha: alpha != null ? alpha : 1, shadow: shadow || null, fontFamily: fontFamily || "'ZCOOL QingKe HuangYou', sans-serif" });
+}
+function flushTextQueue() {
+  ctx.save();
+  textQueue.forEach(t => {
+    const sx = t.bufX * SCALE;
+    const sy = t.bufY * SCALE;
+    ctx.globalAlpha = t.alpha;
+    ctx.font = `${t.fontSize * SCALE / 3}px ${t.fontFamily}`;
+    ctx.textAlign = t.align;
+    ctx.textBaseline = 'middle';
+    if (t.shadow) {
+      ctx.shadowColor = t.shadow;
+      ctx.shadowBlur = 6 * SCALE / 3;
+    } else {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+    }
+    // Dark outline for readability
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    ctx.lineWidth = SCALE / 2;
+    ctx.strokeText(t.text, sx, sy);
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.text, sx, sy);
+  });
+  ctx.restore();
+  textQueue.length = 0;
+}
+
+// ============================================================
+// INPUT
+// ============================================================
+const keys = {};
+document.addEventListener('keydown', e => { keys[e.code] = true; e.preventDefault(); });
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ============================================================
+// GAME STATE
+// ============================================================
+let gameStarted = false;
+let gameTime = 0;
+let repairProgress = 0;
+let totalRepairables = 0;
+let repairedCount = 0;
+let bossUnlocked = false;
+let bossActive = false;
+let bossDefeated = false;
+let gameEnded = false;
+let endTimer = 0;
+let introTextQueue = [];
+let introTextTimer = 0;
+let currentIntroText = '';
+let dialogueQueue = [];
+let dialogueTimer = 0;
+let currentDialogue = '';
+let screenShake = 0;
+let screenFlash = 0;
+let screenFlashColor = '#fff';
+
+// Camera
+const camera = { x: 0, y: 0, targetX: 0, targetY: 0 };
+
+// World dimensions
+const WORLD_W = 1280; // 4 screens wide
+const WORLD_H = 480;  // 2 screens tall
+const TILE = 16;
+const COLS = WORLD_W / TILE;
+const ROWS = WORLD_H / TILE;
+
+// ============================================================
+// COLOR PALETTES
+// ============================================================
+const PAL = {
+  // Underwater (before repair)
+  deepBg: '#080c18', deepWater: '#0c1428', midWater: '#142038',
+  lightWater: '#1c2c48', silentBlue: '#243858', mutedTeal: '#1a3040',
+  darkCoral: '#2a3848', greyBlue: '#3a5068',
+  // Warm (after repair)
+  warmSky: '#4a8ab8', sunset: '#e8944a', gold: '#f0c060',
+  warmOrange: '#d87040', softPink: '#d88888', brickRed: '#a05030',
+  // Abilities
+  warmGlow: '#f0a040', calmIce: '#60c0e8', courageRed: '#e06040',
+  // UI
+  heartRed: '#d03030', energyBase: '#1a2a3a',
+};
+
+// ============================================================
+// PIXEL ART SPRITE SYSTEM
+// ============================================================
+function drawPixels(ctx, x, y, pixels, palette, flipX) {
+  for (let row = 0; row < pixels.length; row++) {
+    for (let col = 0; col < pixels[row].length; col++) {
+      const c = pixels[row][col];
+      if (c === ' ' || c === '.') continue;
+      const color = palette[c];
+      if (!color) continue;
+      ctx.fillStyle = color;
+      const px = flipX ? x + (pixels[row].length - 1 - col) : x + col;
+      ctx.fillRect(px, y + row, 1, 1);
+    }
+  }
+}
+
+// Player sprite frames
+const PLAYER_PALETTE = {
+  'h': '#4a2020', // hair dark
+  'H': '#6a3030', // hair light
+  's': '#f0c8a0', // skin
+  'e': '#203050', // eyes
+  'E': '#ffffff', // eye white
+  'd': '#5878a8', // dress
+  'D': '#406088', // dress dark
+  'b': '#d06848', // belt/ribbon
+  'l': '#f0c8a0', // legs
+  'f': '#483828', // feet
+  'g': '#f0d060', // glow
+};
+
+const PLAYER_IDLE = [
+  '....hhhh....',
+  '...hHHHhh...',
+  '..hhHHHHh...',
+  '..hsEeEsh...',
+  '..hsssssh...',
+  '...ssss....',
+  '....bb......',
+  '...ddddd...',
+  '..dDdddDd..',
+  '..dDdddDd..',
+  '..ddddddd..',
+  '...ddddd...',
+  '....ddd....',
+  '....l.l....',
+  '....l.l....',
+  '...ff.ff...',
+];
+
+const PLAYER_WALK1 = [
+  '....hhhh....',
+  '...hHHHhh...',
+  '..hhHHHHh...',
+  '..hsEeEsh...',
+  '..hsssssh...',
+  '...ssss....',
+  '....bb......',
+  '...ddddd...',
+  '..dDdddDd..',
+  '..dDdddDd..',
+  '..ddddddd..',
+  '...ddddd...',
+  '....ddd....',
+  '...l...l...',
+  '..l.....l..',
+  '..ff...ff..',
+];
+
+const PLAYER_WALK2 = [
+  '....hhhh....',
+  '...hHHHhh...',
+  '..hhHHHHh...',
+  '..hsEeEsh...',
+  '..hsssssh...',
+  '...ssss....',
+  '....bb......',
+  '...ddddd...',
+  '..dDdddDd..',
+  '..dDdddDd..',
+  '..ddddddd..',
+  '...ddddd...',
+  '....ddd....',
+  '....ll.....',
+  '.....ll....',
+  '....ffff...',
+];
+
+const PLAYER_JUMP = [
+  '....hhhh....',
+  '...hHHHhh...',
+  '..hhHHHHh...',
+  '..hsEeEsh...',
+  '..hsssssh...',
+  '..ssssss...',
+  '...sbbs....',
+  '..sdddds...',
+  '..dDddDd...',
+  '..dDddDd...',
+  '..dddddd...',
+  '...dddd....',
+  '....dd.....',
+  '...l..l....',
+  '..l....l...',
+  '..ff..ff...',
+];
+
+// ============================================================
+// PLAYER
+// ============================================================
+const player = {
+  x: 80, y: (ROWS - 5) * TILE - 16, vx: 0, vy: 0,
+  w: 12, h: 16, grounded: false,
+  facing: 1, // 1 = right, -1 = left
+  walkFrame: 0, walkTimer: 0,
+  health: 5, maxHealth: 5,
+  energy: 100, maxEnergy: 100,
+  ability: 0, // 0=none, 1=warmth, 2=calm, 3=courage
+  abilityCooldown: [0, 0, 0, 0],
+  dashing: false, dashTimer: 0, dashDir: 0,
+  invincible: 0,
+  warmthActive: false, warmthRadius: 0, warmthX: 0, warmthY: 0,
+  calmActive: false, calmRadius: 0, calmX: 0, calmY: 0,
+};
+
+// ============================================================
+// TILEMAP
+// ============================================================
+// Tile types: 0=empty, 1=ground, 2=wall, 3=platform, 4=water, 5=deep_ground, 6=building_wall, 7=building_roof, 8=door, 9=window
+const tilemap = new Uint8Array(COLS * ROWS);
+const tileRepaired = new Uint8Array(COLS * ROWS); // 0=broken, 1=repaired
+
+function setTile(col, row, val) {
+  if (col >= 0 && col < COLS && row >= 0 && row < ROWS)
+    tilemap[row * COLS + col] = val;
+}
+function getTile(col, row) {
+  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return 1;
+  return tilemap[row * COLS + col];
+}
+function isSolid(col, row) {
+  const t = getTile(col, row);
+  return t === 1 || t === 2 || t === 5 || t === 6 || t === 7;
+}
+function isPlatform(col, row) {
+  return getTile(col, row) === 3;
+}
+
+function buildWorld() {
+  // Fill with empty
+  tilemap.fill(0);
+
+  // Ground layer (bottom 4 rows)
+  for (let x = 0; x < COLS; x++) {
+    for (let y = ROWS - 4; y < ROWS; y++) {
+      setTile(x, y, 5);
+    }
+  }
+
+  // Surface ground
+  for (let x = 0; x < COLS; x++) {
+    setTile(x, ROWS - 5, 1);
+  }
+
+  // ---- Starting area (0-20 cols) ----
+  // Gentle terrain
+  for (let x = 3; x < 8; x++) setTile(x, ROWS - 6, 1);
+
+  // ---- Town center (20-50 cols) ----
+  // Building 1
+  for (let y = ROWS - 12; y < ROWS - 5; y++) {
+    setTile(22, y, 6); setTile(28, y, 6);
+    for (let x = 22; x <= 28; x++) setTile(x, ROWS - 12, 7);
+  }
+  // Floor inside building 1
+  for (let x = 23; x < 28; x++) setTile(x, ROWS - 6, 1);
+
+  // Building 2
+  for (let y = ROWS - 14; y < ROWS - 5; y++) {
+    setTile(32, y, 6); setTile(40, y, 6);
+    for (let x = 32; x <= 40; x++) setTile(x, ROWS - 14, 7);
+  }
+
+  // Platforms for vertical exploration
+  setTile(15, ROWS - 9, 3); setTile(16, ROWS - 9, 3);
+  setTile(18, ROWS - 12, 3); setTile(19, ROWS - 12, 3);
+  setTile(12, ROWS - 15, 3); setTile(13, ROWS - 15, 3); setTile(14, ROWS - 15, 3);
+
+  // Upper area platforms
+  for (let x = 24; x < 30; x++) setTile(x, ROWS - 18, 3);
+  for (let x = 34; x < 38; x++) setTile(x, ROWS - 17, 3);
+
+  // Building 3 (upper)
+  for (let y = ROWS - 22; y < ROWS - 18; y++) {
+    setTile(26, y, 6); setTile(30, y, 6);
+  }
+  for (let x = 26; x <= 30; x++) setTile(x, ROWS - 22, 7);
+
+  // ---- Mid section (50-65) ----
+  // Terrain variation
+  for (let x = 50; x < 55; x++) setTile(x, ROWS - 7, 1);
+  for (let x = 52; x < 58; x++) setTile(x, ROWS - 8, 1);
+  for (let x = 55; x < 60; x++) setTile(x, ROWS - 6, 1);
+
+  // Platforms
+  setTile(48, ROWS - 10, 3); setTile(49, ROWS - 10, 3);
+  setTile(52, ROWS - 13, 3); setTile(53, ROWS - 13, 3);
+  setTile(56, ROWS - 11, 3); setTile(57, ROWS - 11, 3);
+
+  // ---- Boss arena area (65-80) ----
+  // Boss platform
+  for (let x = 65; x < 78; x++) setTile(x, ROWS - 5, 1);
+  // Arena walls
+  for (let y = ROWS - 16; y < ROWS - 5; y++) {
+    setTile(64, y, 2);
+  }
+  // Boss arena ceiling
+  for (let x = 65; x < 78; x++) setTile(x, ROWS - 16, 2);
+  // Arena platforms
+  setTile(68, ROWS - 9, 3); setTile(69, ROWS - 9, 3);
+  setTile(73, ROWS - 9, 3); setTile(74, ROWS - 9, 3);
+  setTile(70, ROWS - 12, 3); setTile(71, ROWS - 12, 3);
+
+  // ---- Hidden room (past boss) ----
+  for (let y = ROWS - 10; y < ROWS - 5; y++) {
+    setTile(78, y, 6); setTile(80, y, 6);
+  }
+  for (let x = 78; x <= 80; x++) setTile(x, ROWS - 10, 7);
+}
+
+// ============================================================
+// ENTITIES
+// ============================================================
+let wordBubbles = [];
+let silenceValves = [];
+let echoCorals = [];
+let silenceCrystals = [];
+let npcs = [];
+let particles = [];
+let floatingTexts = [];
+let boss = null;
+let frozenPlatforms = [];
+let bgBubbles = []; // underwater atmosphere bubbles
+
+const BUBBLE_SENTENCES = [
+  { short: '其实我...', full: '其实我很想你' },
+  { short: '对不起...', full: '对不起，我当时不该沉默' },
+  { short: '没事，我...', full: '没事，我还好...才怪' },
+  { short: '算了...', full: '算了，不重要...其实很重要' },
+  { short: '你不用...', full: '你不用担心我...但请别走' },
+  { short: '我走了...', full: '我走了，路上小心' },
+  { short: '没什么...', full: '没什么大不了的...我骗你的' },
+  { short: '随便吧...', full: '随便吧...我已经不知道怎么说了' },
+  { short: '都行...', full: '都行...只要你还在就行' },
+  { short: '我很好...', full: '我很好...只是偶尔会想哭' },
+];
+
+const NPC_DIALOGUES = [
+  { repaired: '终于...终于能说出口了。谢谢你。', crying: true },
+  { repaired: '我等了好久，好久...', crying: true },
+  { repaired: '你知道吗，海底其实很安静。安静到能听到心碎的声音。', crying: false },
+  { repaired: '我以前觉得沉默是保护，现在才知道那是牢笼。', crying: false },
+  { repaired: '有些话如果不说，就会变成海水，把一切淹没。', crying: true },
+  { repaired: '能被听见的感觉...原来是这样的。', crying: false },
+];
+
+function createEntities() {
+  wordBubbles = [];
+  silenceValves = [];
+  echoCorals = [];
+  silenceCrystals = [];
+  npcs = [];
+  frozenPlatforms = [];
+  totalRepairables = 0;
+  repairedCount = 0;
+
+  // Word Bubbles - scattered across the map
+  const bubblePositions = [
+    [60, 340], [100, 300], [140, 320], [200, 280], [260, 330],
+    [330, 260], [380, 300], [420, 340], [500, 310], [550, 270],
+    [180, 200], [300, 180], [450, 220], [350, 150], [250, 160],
+  ];
+  bubblePositions.forEach((pos, i) => {
+    const s = BUBBLE_SENTENCES[i % BUBBLE_SENTENCES.length];
+    wordBubbles.push({
+      x: pos[0], y: pos[1], baseY: pos[1],
+      radius: 10 + Math.random() * 4,
+      sentence: s, activated: false, frozen: false,
+      bobPhase: Math.random() * Math.PI * 2,
+      alpha: 0.5 + Math.random() * 0.3,
+    });
+    totalRepairables++;
+  });
+
+  // Silence Valves
+  const valvePositions = [
+    [352, (ROWS - 6) * TILE], [448, (ROWS - 7) * TILE],
+    [560, (ROWS - 6) * TILE],
+  ];
+  valvePositions.forEach(pos => {
+    silenceValves.push({
+      x: pos[0], y: pos[1] - 24,
+      frozen: false, repaired: false,
+      freezeTimer: 0, emitTimer: 0,
+    });
+    totalRepairables++;
+  });
+
+  // Echo Corals
+  const coralPositions = [
+    [192, (ROWS - 15) * TILE + 4],
+    [430, (ROWS - 18) * TILE + 4],
+    [560, (ROWS - 13) * TILE + 4],
+  ];
+  const coralStories = [
+    '曾经，这里的孩子们每天都在广场上唱歌。',
+    '老师站在窗边，看着学生哭泣，却只说了句"别想太多"。',
+    '最后一个离开的人，在门上留了一句："我会回来的。"但再也没有回来。',
+  ];
+  coralPositions.forEach((pos, i) => {
+    echoCorals.push({
+      x: pos[0], y: pos[1], repaired: false,
+      story: coralStories[i], pulsePhase: Math.random() * Math.PI * 2,
+    });
+    totalRepairables++;
+  });
+
+  // Silence Crystals - blocking paths
+  const crystalPositions = [
+    [340, (ROWS - 6) * TILE], [440, (ROWS - 6) * TILE],
+    [500, (ROWS - 8) * TILE], [280, (ROWS - 18) * TILE + 8],
+  ];
+  crystalPositions.forEach(pos => {
+    silenceCrystals.push({
+      x: pos[0], y: pos[1], w: 16, h: 24, destroyed: false,
+      shakeTimer: 0,
+    });
+  });
+
+  // NPCs
+  const npcPositions = [
+    [160, (ROWS - 6) * TILE], [370, (ROWS - 6) * TILE],
+    [480, (ROWS - 6) * TILE], [250, (ROWS - 19) * TILE],
+    [540, (ROWS - 9) * TILE], [600, (ROWS - 6) * TILE],
+  ];
+  npcPositions.forEach((pos, i) => {
+    npcs.push({
+      x: pos[0], y: pos[1] - 16,
+      repaired: false,
+      dialogue: NPC_DIALOGUES[i % NPC_DIALOGUES.length],
+      showDialogue: false, dialogueTimer: 0,
+    });
+    totalRepairables++;
+  });
+}
+
+// ============================================================
+// BOSS
+// ============================================================
+function createBoss() {
+  boss = {
+    x: 71 * TILE, y: (ROWS - 12) * TILE,
+    w: 32, h: 40,
+    health: 3, // 3 warmth touches to heal
+    phase: 1,
+    active: true,
+    timer: 0,
+    attackTimer: 0,
+    projectiles: [],
+    textWalls: [],
+    shieldHP: 3,
+    syllables: [],
+    syllableCount: 0,
+    heartExposed: false,
+    defeated: false,
+    defeatTimer: 0,
+    floatPhase: 0,
+    letterParticles: [],
+  };
+}
+
+// ============================================================
+// PARTICLE SYSTEM
+// ============================================================
+function spawnParticle(x, y, vx, vy, color, life, size) {
+  particles.push({ x, y, vx, vy, color, life, maxLife: life, size: size || 1 });
+}
+
+function spawnBurst(x, y, color, count, speed, life) {
+  for (let i = 0; i < count; i++) {
+    const angle = (Math.PI * 2 * i) / count + Math.random() * 0.3;
+    const s = speed * (0.5 + Math.random() * 0.5);
+    spawnParticle(x, y, Math.cos(angle) * s, Math.sin(angle) * s, color, life || 40, 1 + Math.random());
+  }
+}
+
+function spawnFloatingText(x, y, text, color, duration) {
+  floatingTexts.push({ x, y, text, color, life: duration || 120, maxLife: duration || 120, vy: -0.3 });
+}
+
+// ============================================================
+// ABILITY SYSTEM
+// ============================================================
+function useWarmth() {
+  if (player.energy < 25 || player.abilityCooldown[1] > 0) return;
+  player.energy -= 25;
+  player.abilityCooldown[1] = 30;
+  player.warmthActive = true;
+  player.warmthRadius = 0;
+  player.warmthX = player.x + 6;
+  player.warmthY = player.y + 8;
+
+  spawnBurst(player.warmthX, player.warmthY, PAL.warmGlow, 16, 1.5, 30);
+
+  const range = 50;
+
+  // Check word bubbles
+  wordBubbles.forEach(b => {
+    if (b.activated) return;
+    const dx = b.x - player.warmthX, dy = b.y - player.warmthY;
+    if (Math.sqrt(dx*dx + dy*dy) < range) {
+      b.activated = true;
+      repairedCount++;
+      repairProgress = repairedCount / totalRepairables;
+      spawnBurst(b.x, b.y, '#f0d080', 12, 2, 40);
+      spawnFloatingText(b.x - 30, b.y - 20, b.sentence.full, '#f0d080', 180);
+    }
+  });
+
+  // Check frozen valves
+  silenceValves.forEach(v => {
+    if (v.repaired) return;
+    const dx = v.x - player.warmthX, dy = v.y - player.warmthY;
+    if (Math.sqrt(dx*dx + dy*dy) < range && v.frozen) {
+      v.repaired = true;
+      v.frozen = false;
+      repairedCount++;
+      repairProgress = repairedCount / totalRepairables;
+      spawnBurst(v.x + 8, v.y + 12, '#f0a060', 20, 2, 50);
+      spawnFloatingText(v.x - 20, v.y - 10, '记忆碎片已苏醒', '#f0c080', 150);
+    }
+  });
+
+  // Check echo corals
+  echoCorals.forEach(c => {
+    if (c.repaired) return;
+    const dx = c.x - player.warmthX, dy = c.y - player.warmthY;
+    if (Math.sqrt(dx*dx + dy*dy) < range) {
+      c.repaired = true;
+      repairedCount++;
+      repairProgress = repairedCount / totalRepairables;
+      spawnBurst(c.x, c.y, '#f0c060', 16, 1.5, 40);
+      spawnFloatingText(c.x - 40, c.y - 20, c.story, '#c0a060', 240);
+    }
+  });
+
+  // Check NPCs
+  npcs.forEach(n => {
+    if (n.repaired) return;
+    const dx = n.x - player.warmthX, dy = n.y - player.warmthY;
+    if (Math.sqrt(dx*dx + dy*dy) < range) {
+      n.repaired = true;
+      n.showDialogue = true;
+      n.dialogueTimer = 240;
+      repairedCount++;
+      repairProgress = repairedCount / totalRepairables;
+      spawnBurst(n.x + 6, n.y + 8, '#f0b070', 20, 2, 50);
+    }
+  });
+
+  // Boss interaction
+  if (boss && boss.active && boss.phase === 3 && boss.heartExposed) {
+    const dx = boss.x + 16 - player.warmthX, dy = boss.y + 20 - player.warmthY;
+    if (Math.sqrt(dx*dx + dy*dy) < 60) {
+      boss.syllableCount++;
+      const syllables = ['其实', '我也', '很害怕'];
+      if (boss.syllableCount <= 3) {
+        spawnFloatingText(boss.x, boss.y - 20, syllables[boss.syllableCount - 1], '#f0c080', 120);
+        spawnBurst(boss.x + 16, boss.y + 20, '#f0d080', 24, 2, 40);
+      }
+      if (boss.syllableCount >= 3) {
+        boss.defeated = true;
+        boss.defeatTimer = 0;
+        screenFlash = 30;
+        screenFlashColor = '#f0d080';
+        setTimeout(() => {
+          spawnFloatingText(boss.x - 20, boss.y - 40, '其实我也很害怕', '#f0c060', 300);
+        }, 500);
+      }
+    }
+  }
+}
+
+function useCalm() {
+  if (player.energy < 20 || player.abilityCooldown[2] > 0) return;
+  player.energy -= 20;
+  player.abilityCooldown[2] = 25;
+  player.calmActive = true;
+  player.calmRadius = 0;
+  player.calmX = player.x + 6;
+  player.calmY = player.y + 8;
+
+  spawnBurst(player.calmX, player.calmY, PAL.calmIce, 12, 1.2, 25);
+
+  const range = 50;
+
+  // Freeze word bubbles into platforms
+  wordBubbles.forEach(b => {
+    if (b.activated || b.frozen) return;
+    const dx = b.x - player.calmX, dy = b.y - player.calmY;
+    if (Math.sqrt(dx*dx + dy*dy) < range) {
+      b.frozen = true;
+      frozenPlatforms.push({
+        x: b.x - 12, y: b.y - 2, w: 24, h: 6,
+        timer: 300, // lasts 5 seconds
+        sourceB: b,
+      });
+      spawnBurst(b.x, b.y, '#a0e0f0', 8, 1, 20);
+    }
+  });
+
+  // Freeze valves
+  silenceValves.forEach(v => {
+    if (v.repaired || v.frozen) return;
+    const dx = v.x - player.calmX, dy = v.y - player.calmY;
+    if (Math.sqrt(dx*dx + dy*dy) < range) {
+      v.frozen = true;
+      v.freezeTimer = 300;
+      spawnBurst(v.x + 8, v.y + 12, '#80d0f0', 12, 1.5, 30);
+      spawnFloatingText(v.x - 10, v.y - 10, '已冻结', '#80d0f0', 60);
+    }
+  });
+
+  // Boss phase 2 - freeze text walls
+  if (boss && boss.active && boss.phase === 2) {
+    boss.textWalls.forEach(tw => {
+      if (tw.frozen) return;
+      const dx = tw.x + 8 - player.calmX, dy = tw.y + 16 - player.calmY;
+      if (Math.sqrt(dx*dx + dy*dy) < range) {
+        tw.frozen = true;
+        tw.shatterTimer = 30;
+        spawnBurst(tw.x + 8, tw.y + 16, '#80d0f0', 10, 1.5, 25);
+      }
+    });
+  }
+}
+
+function useCourage() {
+  if (player.energy < 30 || player.abilityCooldown[3] > 0 || player.dashing) return;
+  player.energy -= 30;
+  player.abilityCooldown[3] = 40;
+  player.dashing = true;
+  player.dashTimer = 12;
+  player.dashDir = player.facing;
+  player.invincible = 15;
+  screenShake = 6;
+
+  spawnBurst(player.x + 6, player.y + 8, PAL.courageRed, 10, 2, 20);
+
+  // Check silence crystals
+  silenceCrystals.forEach(c => {
+    if (c.destroyed) return;
+    const dx = c.x + c.w/2 - player.x - 6;
+    const dy = c.y + c.h/2 - player.y - 8;
+    if (Math.abs(dx) < 30 && Math.abs(dy) < 30) {
+      c.destroyed = true;
+      screenShake = 10;
+      spawnBurst(c.x + c.w/2, c.y + c.h/2, '#6080a0', 20, 3, 40);
+    }
+  });
+
+  // Chain explode nearby word bubbles
+  wordBubbles.forEach(b => {
+    if (b.activated) return;
+    const dx = b.x - player.x - 6;
+    const dy = b.y - player.y - 8;
+    if (Math.abs(dx) < 40 && Math.abs(dy) < 40) {
+      b.activated = true;
+      repairedCount++;
+      repairProgress = repairedCount / totalRepairables;
+      spawnBurst(b.x, b.y, '#f08060', 16, 2.5, 35);
+      spawnFloatingText(b.x - 30, b.y - 20, b.sentence.full, '#f0a060', 150);
+    }
+  });
+
+  // Boss phase 1 - break shields
+  if (boss && boss.active && boss.phase === 1) {
+    const dx = boss.x + 16 - player.x - 6;
+    const dy = boss.y + 20 - player.y - 8;
+    if (Math.abs(dx) < 40 && Math.abs(dy) < 40) {
+      boss.shieldHP--;
+      screenShake = 8;
+      spawnBurst(boss.x + 16, boss.y + 20, '#e08060', 16, 2, 30);
+      if (boss.shieldHP <= 0) {
+        boss.phase = 2;
+        boss.shieldHP = 0;
+        boss.timer = 0;
+        spawnFloatingText(boss.x - 10, boss.y - 30, '第二阶段', '#a0c0e0', 90);
+      }
+    }
+  }
+}
+
+// ============================================================
+// UPDATE FUNCTIONS
+// ============================================================
+function updatePlayer(dt) {
+  // Movement
+  let moveX = 0;
+  if (keys['ArrowLeft'] || keys['KeyA']) { moveX = -1; player.facing = -1; }
+  if (keys['ArrowRight'] || keys['KeyD']) { moveX = 1; player.facing = 1; }
+
+  if (player.dashing) {
+    player.vx = player.dashDir * 4;
+    player.dashTimer--;
+    // Trail particles
+    spawnParticle(player.x + 6, player.y + 8 + Math.random() * 8,
+      -player.dashDir * (1 + Math.random()), (Math.random() - 0.5) * 0.5,
+      PAL.courageRed, 15, 2);
+    if (player.dashTimer <= 0) {
+      player.dashing = false;
+      player.vx = 0;
+    }
+  } else {
+    player.vx = moveX * 1.5;
+  }
+
+  // Jump
+  if ((keys['Space'] || keys['ArrowUp'] || keys['KeyW']) && player.grounded) {
+    player.vy = -4.2;
+    player.grounded = false;
+  }
+
+  // Gravity
+  player.vy += 0.18;
+  if (player.vy > 5) player.vy = 5;
+
+  // Horizontal collision
+  let newX = player.x + player.vx;
+  const tileL = Math.floor(newX / TILE);
+  const tileR = Math.floor((newX + player.w) / TILE);
+  const tileTop = Math.floor(player.y / TILE);
+  const tileBot = Math.floor((player.y + player.h - 1) / TILE);
+
+  let blocked = false;
+  for (let ty = tileTop; ty <= tileBot; ty++) {
+    if (isSolid(tileL, ty) || isSolid(tileR, ty)) blocked = true;
+  }
+  if (!blocked) player.x = newX;
+
+  // Vertical collision
+  let newY = player.y + player.vy;
+  player.grounded = false;
+
+  if (player.vy >= 0) {
+    const feetRow = Math.floor((newY + player.h) / TILE);
+    const leftCol = Math.floor(player.x / TILE);
+    const rightCol = Math.floor((player.x + player.w) / TILE);
+
+    for (let tx = leftCol; tx <= rightCol; tx++) {
+      if (isSolid(tx, feetRow)) {
+        newY = feetRow * TILE - player.h;
+        player.vy = 0;
+        player.grounded = true;
+        break;
+      }
+      // Platform check (only when falling)
+      if (isPlatform(tx, feetRow) && player.y + player.h <= feetRow * TILE + 2) {
+        newY = feetRow * TILE - player.h;
+        player.vy = 0;
+        player.grounded = true;
+        break;
+      }
+    }
+
+    // Frozen platform check
+    frozenPlatforms.forEach(fp => {
+      if (fp.timer <= 0) return;
+      if (player.x + player.w > fp.x && player.x < fp.x + fp.w &&
+          newY + player.h >= fp.y && player.y + player.h <= fp.y + 4 && player.vy >= 0) {
+        newY = fp.y - player.h;
+        player.vy = 0;
+        player.grounded = true;
+      }
+    });
+  } else {
+    // Ceiling collision
+    const headRow = Math.floor(newY / TILE);
+    const leftCol = Math.floor(player.x / TILE);
+    const rightCol = Math.floor((player.x + player.w) / TILE);
+    for (let tx = leftCol; tx <= rightCol; tx++) {
+      if (isSolid(tx, headRow)) {
+        newY = (headRow + 1) * TILE;
+        player.vy = 0;
+        break;
+      }
+    }
+  }
+
+  player.y = newY;
+
+  // Clamp to world bounds
+  player.x = Math.max(0, Math.min(WORLD_W - player.w, player.x));
+  player.y = Math.max(0, Math.min(WORLD_H - player.h, player.y));
+  // Safety net: if player ended up inside the ground, push them up
+  const feetCol = Math.floor((player.x + player.w / 2) / TILE);
+  const feetRow = Math.floor((player.y + player.h) / TILE);
+  if (isSolid(feetCol, feetRow)) {
+    player.y = feetRow * TILE - player.h;
+    player.vy = 0;
+    player.grounded = true;
+  }
+  // Safety net: if stuck in a wall horizontally, nudge out
+  const bodyRow = Math.floor((player.y + player.h / 2) / TILE);
+  const lCol = Math.floor(player.x / TILE);
+  const rCol = Math.floor((player.x + player.w) / TILE);
+  if (isSolid(lCol, bodyRow) && !isSolid(rCol, bodyRow)) {
+    player.x = (lCol + 1) * TILE;
+  } else if (isSolid(rCol, bodyRow) && !isSolid(lCol, bodyRow)) {
+    player.x = rCol * TILE - player.w - 1;
+  }
+
+  // Walk animation
+  if (Math.abs(player.vx) > 0.3 && player.grounded) {
+    player.walkTimer++;
+    if (player.walkTimer > 8) { player.walkTimer = 0; player.walkFrame = (player.walkFrame + 1) % 2; }
+  } else {
+    player.walkFrame = 0; player.walkTimer = 0;
+  }
+
+  // Energy regen
+  player.energy = Math.min(player.maxEnergy, player.energy + 0.08);
+
+  // Cooldowns
+  for (let i = 1; i <= 3; i++) {
+    if (player.abilityCooldown[i] > 0) player.abilityCooldown[i]--;
+  }
+
+  // Invincibility
+  if (player.invincible > 0) player.invincible--;
+
+  // Ability input
+  if (keys['Digit1'] || keys['Numpad1']) { keys['Digit1'] = false; keys['Numpad1'] = false; useWarmth(); }
+  if (keys['Digit2'] || keys['Numpad2']) { keys['Digit2'] = false; keys['Numpad2'] = false; useCalm(); }
+  if (keys['Digit3'] || keys['Numpad3']) { keys['Digit3'] = false; keys['Numpad3'] = false; useCourage(); }
+
+  // Warmth effect expansion
+  if (player.warmthActive) {
+    player.warmthRadius += 2;
+    if (player.warmthRadius > 60) player.warmthActive = false;
+  }
+  if (player.calmActive) {
+    player.calmRadius += 2;
+    if (player.calmRadius > 50) player.calmActive = false;
+  }
+
+  // Check boss unlock
+  if (!bossUnlocked && repairProgress >= 0.7) {
+    bossUnlocked = true;
+    // Remove wall tiles at column 64 to open boss arena
+    for (let wy = ROWS - 16; wy < ROWS - 5; wy++) {
+      setTile(64, wy, 0);
+    }
+    screenShake = 12;
+    screenFlash = 20;
+    screenFlashColor = '#a0c0e0';
+    spawnBurst(64 * TILE + 8, (ROWS - 10) * TILE, '#8090b0', 24, 3, 50);
+    spawnFloatingText(65 * TILE, (ROWS - 10) * TILE, '深处的封印已经松动...', '#a0c0e0', 180);
+  }
+
+  // Boss damage to player
+  if (boss && boss.active && !boss.defeated) {
+    boss.projectiles.forEach(p => {
+      if (player.invincible > 0) return;
+      const dx = p.x - player.x - 6, dy = p.y - player.y - 8;
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+        player.health--;
+        player.invincible = 60;
+        screenShake = 8;
+        p.life = 0;
+        if (player.health <= 0) {
+          player.health = player.maxHealth;
+          player.x = 65 * TILE + 16;
+          player.y = (ROWS - 6) * TILE - 20;
+        }
+      }
+    });
+  }
+}
+
+function updateEntities(dt) {
+  // Word bubbles bob
+  wordBubbles.forEach(b => {
+    if (!b.activated && !b.frozen) {
+      b.bobPhase += 0.02;
+      b.y = b.baseY + Math.sin(b.bobPhase) * 6;
+    }
+  });
+
+  // Silence valves
+  silenceValves.forEach(v => {
+    if (v.repaired) return;
+    if (v.frozen) {
+      v.freezeTimer--;
+      if (v.freezeTimer <= 0) v.frozen = false;
+    } else {
+      v.emitTimer++;
+      if (v.emitTimer % 30 === 0) {
+        // Emit dark water particles
+        for (let i = 0; i < 3; i++) {
+          spawnParticle(v.x + 8, v.y + 20,
+            (Math.random() - 0.5) * 0.5, 0.5 + Math.random() * 0.5,
+            '#1a2838', 60, 2);
+        }
+      }
+    }
+  });
+
+  // Frozen platforms decay
+  frozenPlatforms = frozenPlatforms.filter(fp => {
+    fp.timer--;
+    if (fp.timer <= 0 && fp.sourceB) fp.sourceB.frozen = false;
+    return fp.timer > 0;
+  });
+
+  // Echo corals pulse
+  echoCorals.forEach(c => {
+    c.pulsePhase += 0.03;
+  });
+
+  // NPC dialogue timers
+  npcs.forEach(n => {
+    if (n.showDialogue && n.dialogueTimer > 0) {
+      n.dialogueTimer--;
+      if (n.dialogueTimer <= 0) n.showDialogue = false;
+    }
+  });
+
+  // Particles
+  particles = particles.filter(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vx *= 0.96;
+    p.vy *= 0.96;
+    p.life--;
+    return p.life > 0;
+  });
+
+  // Floating texts
+  floatingTexts = floatingTexts.filter(ft => {
+    ft.y += ft.vy;
+    ft.life--;
+    return ft.life > 0;
+  });
+
+  // Screen effects
+  if (screenShake > 0) screenShake--;
+  if (screenFlash > 0) screenFlash--;
+
+  // Underwater background bubbles
+  const t_repair = getRepairTint();
+  if (t_repair < 0.9 && gameTime % 8 === 0) {
+    bgBubbles.push({
+      x: camera.x + Math.random() * BASE_W,
+      y: camera.y + BASE_H + 4,
+      size: 1 + Math.random() * 2.5,
+      speed: 0.2 + Math.random() * 0.4,
+      wobblePhase: Math.random() * Math.PI * 2,
+      wobbleAmp: 0.3 + Math.random() * 0.5,
+      alpha: 0.1 + Math.random() * 0.15,
+    });
+  }
+  bgBubbles = bgBubbles.filter(bb => {
+    bb.y -= bb.speed;
+    bb.wobblePhase += 0.04;
+    bb.x += Math.sin(bb.wobblePhase) * bb.wobbleAmp * 0.3;
+    return bb.y > camera.y - 10;
+  });
+  // Cap the number of background bubbles
+  if (bgBubbles.length > 60) bgBubbles.splice(0, bgBubbles.length - 60);
+}
+
+function updateBoss(dt) {
+  if (!boss || !boss.active) return;
+
+  if (boss.defeated) {
+    boss.defeatTimer++;
+    // Scatter letter particles
+    if (boss.defeatTimer % 3 === 0 && boss.defeatTimer < 120) {
+      const kindMessages = ['你做得很好', '别害怕', '我在这里', '你很勇敢', '没关系的'];
+      boss.letterParticles.push({
+        x: boss.x + 16 + (Math.random() - 0.5) * 20,
+        y: boss.y + 20,
+        vy: -0.5 - Math.random() * 1.5,
+        vx: (Math.random() - 0.5) * 1,
+        text: kindMessages[Math.floor(Math.random() * kindMessages.length)],
+        life: 180,
+        alpha: 1,
+      });
+    }
+    boss.letterParticles = boss.letterParticles.filter(lp => {
+      lp.x += lp.vx;
+      lp.y += lp.vy;
+      lp.life--;
+      lp.alpha = lp.life / 180;
+      return lp.life > 0;
+    });
+
+    if (boss.defeatTimer > 300) {
+      boss.active = false;
+      bossDefeated = true;
+      endTimer = 0;
+    }
+    return;
+  }
+
+  boss.floatPhase += 0.03;
+  boss.timer++;
+
+  const playerDist = Math.sqrt(
+    Math.pow(boss.x + 16 - player.x - 6, 2) +
+    Math.pow(boss.y + 20 - player.y - 8, 2)
+  );
+
+  // Only activate when player is in boss arena
+  if (player.x < 64 * TILE) return;
+
+  if (boss.phase === 1) {
+    // Shoot silence waves
+    boss.attackTimer++;
+    if (boss.attackTimer > 60) {
+      boss.attackTimer = 0;
+      const angle = Math.atan2(player.y + 8 - boss.y - 20, player.x + 6 - boss.x - 16);
+      boss.projectiles.push({
+        x: boss.x + 16, y: boss.y + 20,
+        vx: Math.cos(angle) * 2, vy: Math.sin(angle) * 2,
+        life: 120,
+      });
+    }
+  } else if (boss.phase === 2) {
+    boss.attackTimer++;
+    if (boss.attackTimer > 80) {
+      boss.attackTimer = 0;
+      // Create text wall
+      const wx = player.x + (Math.random() - 0.5) * 40;
+      const wy = player.y - 20;
+      boss.textWalls.push({
+        x: wx, y: wy, w: 16, h: 32,
+        frozen: false, shatterTimer: 0, life: 300,
+        text: '别说了',
+      });
+    }
+    // Check if enough walls shattered
+    const shattered = boss.textWalls.filter(tw => tw.frozen && tw.shatterTimer <= 0).length;
+    if (shattered >= 2 || boss.timer > 600) {
+      boss.phase = 3;
+      boss.heartExposed = true;
+      boss.timer = 0;
+      boss.textWalls = [];
+      spawnFloatingText(boss.x - 10, boss.y - 30, '核心暴露了...', '#f0c080', 120);
+    }
+
+    // Update text walls
+    boss.textWalls = boss.textWalls.filter(tw => {
+      tw.life--;
+      if (tw.frozen) {
+        tw.shatterTimer--;
+        if (tw.shatterTimer <= 0) {
+          spawnBurst(tw.x + 8, tw.y + 16, '#80c0e0', 12, 2, 30);
+          return false;
+        }
+      }
+      return tw.life > 0;
+    });
+  } else if (boss.phase === 3) {
+    // Heart exposed, waiting for warmth
+    // Occasional weak projectiles
+    boss.attackTimer++;
+    if (boss.attackTimer > 120) {
+      boss.attackTimer = 0;
+      const angle = Math.random() * Math.PI * 2;
+      boss.projectiles.push({
+        x: boss.x + 16, y: boss.y + 20,
+        vx: Math.cos(angle) * 1, vy: Math.sin(angle) * 1,
+        life: 80,
+      });
+    }
+  }
+
+  // Update projectiles
+  boss.projectiles = boss.projectiles.filter(p => {
+    p.x += p.vx; p.y += p.vy;
+    p.life--;
+    return p.life > 0;
+  });
+}
+
+function updateCamera() {
+  camera.targetX = player.x - BASE_W / 2 + 6;
+  camera.targetY = player.y - BASE_H / 2 + 8;
+  camera.targetX = Math.max(0, Math.min(WORLD_W - BASE_W, camera.targetX));
+  camera.targetY = Math.max(0, Math.min(WORLD_H - BASE_H, camera.targetY));
+  camera.x += (camera.targetX - camera.x) * 0.08;
+  camera.y += (camera.targetY - camera.y) * 0.08;
+}
+
+// ============================================================
+// RENDERING
+// ============================================================
+function getRepairTint() {
+  // Returns values 0-1 based on repair progress
+  return Math.min(1, repairProgress * 1.3);
+}
+
+function lerpColor(a, b, t) {
+  const ah = parseInt(a.slice(1), 16), bh = parseInt(b.slice(1), 16);
+  const ar = (ah >> 16) & 0xff, ag = (ah >> 8) & 0xff, ab = ah & 0xff;
+  const br = (bh >> 16) & 0xff, bg = (bh >> 8) & 0xff, bb = bh & 0xff;
+  const rr = Math.round(ar + (br - ar) * t);
+  const rg = Math.round(ag + (bg - ag) * t);
+  const rb = Math.round(ab + (bb - ab) * t);
+  return `rgb(${rr},${rg},${rb})`;
+}
+
+function drawBackground() {
+  const t = getRepairTint();
+  // Sky/water background
+  const bgColor = lerpColor('#080c18', '#1a3050', t);
+  bctx.fillStyle = bgColor;
+  bctx.fillRect(0, 0, BASE_W, BASE_H);
+
+  // Gradient overlay
+  const grad = bctx.createLinearGradient(0, 0, 0, BASE_H);
+  grad.addColorStop(0, lerpColor('#060a14', '#4a80b0', t));
+  grad.addColorStop(0.5, lerpColor('#0c1428', '#3a6898', t));
+  grad.addColorStop(1, lerpColor('#142038', '#2a4a6a', t));
+  bctx.fillStyle = grad;
+  bctx.fillRect(0, 0, BASE_W, BASE_H);
+
+  // Underwater background bubbles
+  if (t < 0.9) {
+    bgBubbles.forEach(bb => {
+      const sx = Math.floor(bb.x - camera.x);
+      const sy = Math.floor(bb.y - camera.y);
+      if (sx < -5 || sx > BASE_W + 5 || sy < -5 || sy > BASE_H + 5) return;
+      bctx.globalAlpha = bb.alpha * (1 - t);
+      bctx.strokeStyle = 'rgba(100,160,200,0.5)';
+      bctx.lineWidth = 0.5;
+      bctx.beginPath();
+      bctx.arc(sx, sy, bb.size, 0, Math.PI * 2);
+      bctx.stroke();
+      // Highlight dot
+      bctx.fillStyle = 'rgba(140,200,230,0.4)';
+      bctx.fillRect(sx - 0.5, sy - bb.size * 0.5, 1, 1);
+    });
+    bctx.globalAlpha = 1;
+  }
+
+  // Floating text fragments in the water (before repair)
+  if (t < 0.8) {
+    const fragAlpha = 0.15 * (1 - t);
+    const fragments = ['为什么', '不要走', '听我说', '对不起', '回来', '别哭'];
+    for (let i = 0; i < 8; i++) {
+      const fx = ((gameTime * 0.2 + i * 47) % (BASE_W + 60)) - 30;
+      const fy = 30 + ((gameTime * 0.1 + i * 31) % (BASE_H - 60));
+      queueText(fragments[i % fragments.length], fx, fy, '#4a6a8a', 12, 'left', fragAlpha);
+    }
+  }
+
+  // Sunset effect when mostly repaired
+  if (t > 0.6) {
+    const sunsetAlpha = (t - 0.6) * 2;
+    bctx.globalAlpha = sunsetAlpha * 0.3;
+    const sunGrad = bctx.createRadialGradient(BASE_W * 0.7, 20, 10, BASE_W * 0.7, 20, 120);
+    sunGrad.addColorStop(0, '#f0c060');
+    sunGrad.addColorStop(0.5, '#e08040');
+    sunGrad.addColorStop(1, 'transparent');
+    bctx.fillStyle = sunGrad;
+    bctx.fillRect(0, 0, BASE_W, BASE_H);
+    bctx.globalAlpha = 1;
+  }
+}
+
+function drawTiles() {
+  const t = getRepairTint();
+  const startCol = Math.max(0, Math.floor(camera.x / TILE));
+  const endCol = Math.min(COLS, startCol + Math.ceil(BASE_W / TILE) + 2);
+  const startRow = Math.max(0, Math.floor(camera.y / TILE));
+  const endRow = Math.min(ROWS, startRow + Math.ceil(BASE_H / TILE) + 2);
+
+  for (let row = startRow; row < endRow; row++) {
+    for (let col = startCol; col < endCol; col++) {
+      const tile = getTile(col, row);
+      if (tile === 0) continue;
+
+      const sx = Math.floor(col * TILE - camera.x);
+      const sy = Math.floor(row * TILE - camera.y);
+
+      switch (tile) {
+        case 1: // Ground
+          bctx.fillStyle = lerpColor('#1a2838', '#6a5040', t);
+          bctx.fillRect(sx, sy, TILE, TILE);
+          // Surface detail
+          bctx.fillStyle = lerpColor('#243848', '#8a7060', t);
+          bctx.fillRect(sx, sy, TILE, 2);
+          // Pixel noise
+          if ((col + row) % 3 === 0) {
+            bctx.fillStyle = lerpColor('#203040', '#7a6050', t);
+            bctx.fillRect(sx + 4, sy + 6, 2, 2);
+          }
+          break;
+        case 2: // Wall
+          bctx.fillStyle = lerpColor('#141e2e', '#504030', t);
+          bctx.fillRect(sx, sy, TILE, TILE);
+          bctx.fillStyle = lerpColor('#1a2838', '#5a4a38', t);
+          bctx.fillRect(sx + 1, sy + 1, TILE - 2, TILE - 2);
+          break;
+        case 3: // Platform
+          bctx.fillStyle = lerpColor('#2a3a4a', '#7a6a58', t);
+          bctx.fillRect(sx, sy, TILE, 4);
+          bctx.fillStyle = lerpColor('#3a4a5a', '#8a7a68', t);
+          bctx.fillRect(sx, sy, TILE, 2);
+          break;
+        case 5: // Deep ground
+          bctx.fillStyle = lerpColor('#0c1420', '#4a3828', t);
+          bctx.fillRect(sx, sy, TILE, TILE);
+          if ((col * 7 + row * 13) % 5 === 0) {
+            bctx.fillStyle = lerpColor('#101828', '#3a2818', t);
+            bctx.fillRect(sx + 2, sy + 3, 3, 3);
+          }
+          break;
+        case 6: // Building wall
+          bctx.fillStyle = lerpColor('#1a2430', '#a06848', t);
+          bctx.fillRect(sx, sy, TILE, TILE);
+          // Brick pattern
+          const brickRow = row % 2;
+          bctx.fillStyle = lerpColor('#141c28', '#904838', t);
+          bctx.fillRect(sx + (brickRow ? 8 : 0), sy, 1, TILE);
+          bctx.fillRect(sx, sy + TILE - 1, TILE, 1);
+          break;
+        case 7: // Roof
+          bctx.fillStyle = lerpColor('#2a3040', '#c07848', t);
+          bctx.fillRect(sx, sy, TILE, TILE);
+          bctx.fillStyle = lerpColor('#3a4050', '#d08858', t);
+          bctx.fillRect(sx, sy, TILE, 4);
+          break;
+      }
+    }
+  }
+}
+
+function drawWordBubbles() {
+  wordBubbles.forEach(b => {
+    if (b.activated) return;
+    const sx = b.x - camera.x;
+    const sy = b.y - camera.y;
+    if (sx < -20 || sx > BASE_W + 20 || sy < -20 || sy > BASE_H + 20) return;
+
+    if (b.frozen) {
+      // Frozen bubble - ice platform look
+      bctx.fillStyle = 'rgba(100,200,240,0.6)';
+      bctx.fillRect(Math.floor(sx - 12), Math.floor(sy - 2), 24, 6);
+      bctx.fillStyle = 'rgba(180,240,255,0.8)';
+      bctx.fillRect(Math.floor(sx - 10), Math.floor(sy - 2), 20, 2);
+      return;
+    }
+
+    // Translucent bubble
+    const pulse = Math.sin(b.bobPhase * 2) * 0.1;
+    bctx.globalAlpha = b.alpha * 0.5 + pulse;
+
+    // Bubble body (circle approximation with rects)
+    const r = Math.floor(b.radius);
+    bctx.fillStyle = 'rgba(80,140,180,0.3)';
+    bctx.beginPath();
+    bctx.arc(Math.floor(sx), Math.floor(sy), r, 0, Math.PI * 2);
+    bctx.fill();
+
+    // Bubble highlight
+    bctx.fillStyle = 'rgba(160,220,240,0.4)';
+    bctx.fillRect(Math.floor(sx - r/3), Math.floor(sy - r/2), 3, 3);
+
+    // Text inside (rendered at high-res)
+    queueText(b.sentence.short, Math.floor(sx), Math.floor(sy + 2), 'rgba(150,200,225,0.8)', 11, 'center', bctx.globalAlpha, 'rgba(40,80,120,0.5)');
+
+    bctx.globalAlpha = 1;
+  });
+}
+
+function drawSilenceValves() {
+  silenceValves.forEach(v => {
+    if (v.repaired) return;
+    const sx = Math.floor(v.x - camera.x);
+    const sy = Math.floor(v.y - camera.y);
+    if (sx < -30 || sx > BASE_W + 30) return;
+
+    // Shell shape
+    const color = v.frozen ? '#60a0c0' : '#3a4858';
+    bctx.fillStyle = color;
+    // Main body
+    bctx.fillRect(sx, sy + 4, 16, 16);
+    bctx.fillRect(sx + 2, sy + 2, 12, 20);
+    bctx.fillRect(sx + 4, sy, 8, 24);
+    // Ridge lines
+    bctx.fillStyle = v.frozen ? '#80c0e0' : '#4a5868';
+    for (let i = 0; i < 4; i++) {
+      bctx.fillRect(sx + 3 + i * 3, sy + 2, 1, 20);
+    }
+
+    if (v.frozen) {
+      // Ice crystals
+      bctx.fillStyle = '#a0e0ff';
+      bctx.fillRect(sx - 2, sy + 6, 2, 2);
+      bctx.fillRect(sx + 16, sy + 10, 2, 2);
+      bctx.fillRect(sx + 4, sy - 2, 2, 2);
+    }
+  });
+}
+
+function drawEchoCorals() {
+  echoCorals.forEach(c => {
+    const sx = Math.floor(c.x - camera.x);
+    const sy = Math.floor(c.y - camera.y);
+    if (sx < -20 || sx > BASE_W + 20) return;
+
+    const pulse = Math.sin(c.pulsePhase) * 0.3;
+    const baseColor = c.repaired ? '#e0a060' : '#3a4858';
+
+    // Ear-shaped coral
+    bctx.fillStyle = baseColor;
+    bctx.fillRect(sx + 2, sy, 8, 14);
+    bctx.fillRect(sx, sy + 2, 12, 10);
+    bctx.fillRect(sx + 4, sy + 4, 4, 6); // inner ear
+
+    // Glow if repaired
+    if (c.repaired) {
+      bctx.globalAlpha = 0.3 + pulse * 0.2;
+      bctx.fillStyle = '#f0c060';
+      bctx.beginPath();
+      bctx.arc(sx + 6, sy + 7, 10, 0, Math.PI * 2);
+      bctx.fill();
+      bctx.globalAlpha = 1;
+    } else {
+      // Pulse rings when not repaired
+      bctx.globalAlpha = 0.15 + pulse * 0.1;
+      bctx.strokeStyle = '#4a6878';
+      bctx.lineWidth = 1;
+      const ringR = 8 + Math.sin(c.pulsePhase) * 4;
+      bctx.beginPath();
+      bctx.arc(sx + 6, sy + 7, ringR, 0, Math.PI * 2);
+      bctx.stroke();
+      bctx.globalAlpha = 1;
+    }
+  });
+}
+
+function drawSilenceCrystals() {
+  silenceCrystals.forEach(c => {
+    if (c.destroyed) return;
+    const sx = Math.floor(c.x - camera.x);
+    const sy = Math.floor(c.y - camera.y);
+    if (sx < -20 || sx > BASE_W + 20) return;
+
+    // Dark crystal shape
+    bctx.fillStyle = '#1a2838';
+    bctx.fillRect(sx + 2, sy, c.w - 4, c.h);
+    bctx.fillRect(sx, sy + 4, c.w, c.h - 8);
+    bctx.fillRect(sx + 4, sy - 2, c.w - 8, c.h + 4);
+
+    // Crystal facets
+    bctx.fillStyle = '#243848';
+    bctx.fillRect(sx + 4, sy + 2, 3, c.h - 4);
+    bctx.fillRect(sx + 9, sy + 4, 2, c.h - 8);
+
+    // Shimmer
+    bctx.fillStyle = '#2a4858';
+    const shimY = (gameTime * 0.5) % c.h;
+    bctx.fillRect(sx + 6, sy + shimY, 2, 2);
+  });
+}
+
+function drawNPCs() {
+  npcs.forEach(n => {
+    const sx = Math.floor(n.x - camera.x);
+    const sy = Math.floor(n.y - camera.y);
+    if (sx < -20 || sx > BASE_W + 20) return;
+
+    if (!n.repaired) {
+      // Ghost silhouette
+      bctx.globalAlpha = 0.35;
+      bctx.fillStyle = '#4a6a8a';
+      // Body
+      bctx.fillRect(sx + 2, sy, 8, 4);  // head
+      bctx.fillRect(sx + 1, sy + 4, 10, 8); // body
+      bctx.fillRect(sx + 2, sy + 12, 3, 4); // legs
+      bctx.fillRect(sx + 7, sy + 12, 3, 4);
+
+      // Empty speech bubble
+      bctx.fillStyle = '#3a5a7a';
+      bctx.fillRect(sx, sy - 10, 14, 8);
+      bctx.fillRect(sx + 4, sy - 2, 2, 2);
+      // ... dots
+      bctx.fillStyle = '#2a4a6a';
+      bctx.fillRect(sx + 3, sy - 7, 2, 2);
+      bctx.fillRect(sx + 6, sy - 7, 2, 2);
+      bctx.fillRect(sx + 9, sy - 7, 2, 2);
+
+      bctx.globalAlpha = 1;
+    } else {
+      // Repaired NPC - colorful
+      // Head
+      bctx.fillStyle = '#f0c8a0';
+      bctx.fillRect(sx + 3, sy, 6, 5);
+      // Hair
+      bctx.fillStyle = '#6a4030';
+      bctx.fillRect(sx + 3, sy, 6, 2);
+      // Eyes
+      bctx.fillStyle = n.dialogue.crying ? '#5090c0' : '#303030';
+      bctx.fillRect(sx + 4, sy + 2, 1, 1);
+      bctx.fillRect(sx + 7, sy + 2, 1, 1);
+      // Tears if crying
+      if (n.dialogue.crying) {
+        bctx.fillStyle = '#80c0e0';
+        bctx.fillRect(sx + 4, sy + 3, 1, 2);
+        bctx.fillRect(sx + 7, sy + 3, 1, 2);
+      }
+      // Body
+      bctx.fillStyle = '#5888b8';
+      bctx.fillRect(sx + 2, sy + 5, 8, 7);
+      // Legs
+      bctx.fillStyle = '#485868';
+      bctx.fillRect(sx + 3, sy + 12, 2, 4);
+      bctx.fillRect(sx + 7, sy + 12, 2, 4);
+
+      // Dialogue (high-res)
+      if (n.showDialogue && n.dialogueTimer > 0) {
+        const alpha = n.dialogueTimer > 30 ? 1 : n.dialogueTimer / 30;
+        bctx.globalAlpha = alpha;
+        bctx.fillStyle = 'rgba(20,30,40,0.8)';
+        const textW = n.dialogue.repaired.length * 5 + 8;
+        bctx.fillRect(sx - textW/2 + 6, sy - 22, textW, 16);
+        // Small triangle pointer
+        bctx.fillRect(sx + 4, sy - 6, 4, 3);
+        const dColor = n.dialogue.crying ? '#90c8e0' : '#f0e0c0';
+        queueText(n.dialogue.repaired, sx + 6, sy - 14, dColor, 12, 'center', alpha, 'rgba(0,0,0,0.4)');
+        bctx.globalAlpha = 1;
+      }
+    }
+  });
+}
+
+function drawPlayer() {
+  const sx = Math.floor(player.x - camera.x);
+  const sy = Math.floor(player.y - camera.y);
+
+  // Invincibility flicker
+  if (player.invincible > 0 && gameTime % 4 < 2) return;
+
+  // Select frame
+  let sprite;
+  if (!player.grounded) {
+    sprite = PLAYER_JUMP;
+  } else if (Math.abs(player.vx) > 0.3) {
+    sprite = player.walkFrame === 0 ? PLAYER_WALK1 : PLAYER_WALK2;
+  } else {
+    sprite = PLAYER_IDLE;
+  }
+
+  drawPixels(bctx, sx - 2, sy - (sprite.length - 16), sprite, PLAYER_PALETTE, player.facing < 0);
+
+  // Ability glow effect
+  if (player.warmthActive) {
+    bctx.globalAlpha = 0.3 * (1 - player.warmthRadius / 60);
+    bctx.fillStyle = PAL.warmGlow;
+    bctx.beginPath();
+    bctx.arc(Math.floor(player.warmthX - camera.x), Math.floor(player.warmthY - camera.y),
+      player.warmthRadius, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.globalAlpha = 1;
+  }
+
+  if (player.calmActive) {
+    bctx.globalAlpha = 0.25 * (1 - player.calmRadius / 50);
+    bctx.fillStyle = PAL.calmIce;
+    bctx.beginPath();
+    bctx.arc(Math.floor(player.calmX - camera.x), Math.floor(player.calmY - camera.y),
+      player.calmRadius, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.globalAlpha = 1;
+  }
+}
+
+function drawBoss() {
+  if (!boss || !boss.active) return;
+
+  const sx = Math.floor(boss.x - camera.x);
+  const sy = Math.floor(boss.y - camera.y + Math.sin(boss.floatPhase) * 3);
+
+  if (boss.defeated) {
+    // Dissolving
+    const dissolve = Math.min(1, boss.defeatTimer / 120);
+    bctx.globalAlpha = 1 - dissolve;
+  }
+
+  if (!boss.defeated || boss.defeatTimer < 120) {
+    // Body - folded paper/letter shape
+    bctx.fillStyle = '#c0b8a0';
+    bctx.fillRect(sx + 4, sy + 8, 24, 28);
+    bctx.fillRect(sx + 8, sy + 4, 16, 34);
+
+    // Paper fold lines
+    bctx.fillStyle = '#a09880';
+    bctx.fillRect(sx + 12, sy + 8, 1, 28);
+    bctx.fillRect(sx + 20, sy + 8, 1, 28);
+    bctx.fillRect(sx + 8, sy + 18, 16, 1);
+    bctx.fillRect(sx + 8, sy + 26, 16, 1);
+
+    // Head
+    bctx.fillStyle = '#d0c8b0';
+    bctx.fillRect(sx + 8, sy, 16, 12);
+
+    // Stitched mouth scar
+    bctx.fillStyle = '#806050';
+    bctx.fillRect(sx + 11, sy + 7, 10, 1);
+    for (let i = 0; i < 5; i++) {
+      bctx.fillRect(sx + 12 + i * 2, sy + 6, 1, 3);
+    }
+
+    // Eyes (dark, hollow)
+    bctx.fillStyle = '#2a2020';
+    bctx.fillRect(sx + 11, sy + 3, 3, 3);
+    bctx.fillRect(sx + 18, sy + 3, 3, 3);
+
+    // Floating crossed-out text (high-res)
+    const bossTexts = ['不许哭', '别说了', '忍一忍'];
+    bossTexts.forEach((t, i) => {
+      const tx = sx + 16 + Math.cos(boss.floatPhase + i * 2.1) * 25;
+      const ty = sy - 5 + Math.sin(boss.floatPhase + i * 2.1) * 10;
+      queueText(t, tx, ty, 'rgba(130,115,90,0.6)', 10, 'left', 0.6);
+      // Strikethrough drawn on pixel buffer
+      bctx.fillStyle = 'rgba(100,90,70,0.5)';
+      bctx.fillRect(tx, ty - 1, t.length * 5, 1);
+    });
+
+    // Phase-specific visuals
+    if (boss.phase === 1 && !boss.defeated) {
+      // Letter shields
+      for (let i = 0; i < boss.shieldHP; i++) {
+        const angle = gameTime * 0.05 + (i * Math.PI * 2 / 3);
+        const shx = sx + 16 + Math.cos(angle) * 22;
+        const shy = sy + 18 + Math.sin(angle) * 18;
+        bctx.fillStyle = '#b0a890';
+        bctx.fillRect(shx - 4, shy - 5, 8, 10);
+        bctx.fillStyle = '#908870';
+        bctx.fillRect(shx - 3, shy - 3, 6, 1);
+        bctx.fillRect(shx - 3, shy, 6, 1);
+        bctx.fillRect(shx - 3, shy + 3, 4, 1);
+      }
+    }
+
+    if (boss.phase === 3 && !boss.defeated) {
+      // Exposed trembling heart
+      const hx = sx + 14 + Math.random() * 2;
+      const hy = sy + 16 + Math.random() * 2;
+      bctx.fillStyle = '#d05050';
+      bctx.fillRect(hx, hy, 4, 4);
+      bctx.fillRect(hx - 1, hy + 1, 6, 2);
+      bctx.fillRect(hx + 1, hy - 1, 2, 6);
+      // Glow
+      bctx.globalAlpha = 0.3 + Math.sin(gameTime * 0.2) * 0.15;
+      bctx.fillStyle = '#f08080';
+      bctx.beginPath();
+      bctx.arc(hx + 2, hy + 2, 8, 0, Math.PI * 2);
+      bctx.fill();
+    }
+  }
+
+  bctx.globalAlpha = 1;
+
+  // Projectiles
+  boss.projectiles.forEach(p => {
+    const px = Math.floor(p.x - camera.x);
+    const py = Math.floor(p.y - camera.y);
+    bctx.fillStyle = '#4a3858';
+    bctx.beginPath();
+    bctx.arc(px, py, 4, 0, Math.PI * 2);
+    bctx.fill();
+    bctx.fillStyle = '#6a4878';
+    bctx.beginPath();
+    bctx.arc(px, py, 2, 0, Math.PI * 2);
+    bctx.fill();
+  });
+
+  // Text walls
+  boss.textWalls.forEach(tw => {
+    const tx = Math.floor(tw.x - camera.x);
+    const ty = Math.floor(tw.y - camera.y);
+    bctx.fillStyle = tw.frozen ? '#80c0e0' : '#4a3848';
+    bctx.fillRect(tx, ty, tw.w, tw.h);
+    queueText(tw.text, tx + 8, ty + 16, tw.frozen ? '#a0e0ff' : '#6a5868', 10, 'center', 0.8);
+  });
+
+  // Letter particles (defeat animation)
+  boss.letterParticles.forEach(lp => {
+    queueText(lp.text, Math.floor(lp.x - camera.x), Math.floor(lp.y - camera.y), '#f0e0c0', 11, 'center', lp.alpha, 'rgba(200,160,80,0.3)');
+  });
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    const sx = Math.floor(p.x - camera.x);
+    const sy = Math.floor(p.y - camera.y);
+    bctx.globalAlpha = p.life / p.maxLife;
+    bctx.fillStyle = p.color;
+    const s = Math.max(1, Math.floor(p.size * (p.life / p.maxLife)));
+    bctx.fillRect(sx, sy, s, s);
+  });
+  bctx.globalAlpha = 1;
+}
+
+function drawFloatingTexts() {
+  floatingTexts.forEach(ft => {
+    const sx = Math.floor(ft.x - camera.x);
+    const sy = Math.floor(ft.y - camera.y);
+    const alpha = ft.life > 30 ? 1 : ft.life / 30;
+    queueText(ft.text, sx, sy, ft.color, 13, 'center', alpha, 'rgba(0,0,0,0.5)');
+  });
+}
+
+function drawUI() {
+  // Health (pixel hearts)
+  for (let i = 0; i < player.maxHealth; i++) {
+    const hx = 4 + i * 10;
+    const hy = 4;
+    if (i < player.health) {
+      bctx.fillStyle = PAL.heartRed;
+      bctx.fillRect(hx + 1, hy, 2, 1);
+      bctx.fillRect(hx + 4, hy, 2, 1);
+      bctx.fillRect(hx, hy + 1, 7, 1);
+      bctx.fillRect(hx, hy + 2, 7, 1);
+      bctx.fillRect(hx + 1, hy + 3, 5, 1);
+      bctx.fillRect(hx + 2, hy + 4, 3, 1);
+      bctx.fillRect(hx + 3, hy + 5, 1, 1);
+    } else {
+      bctx.fillStyle = '#2a1a1a';
+      bctx.fillRect(hx + 1, hy, 2, 1);
+      bctx.fillRect(hx + 4, hy, 2, 1);
+      bctx.fillRect(hx, hy + 1, 7, 4);
+      bctx.fillRect(hx + 1, hy + 5, 5, 1);
+    }
+  }
+
+  // Energy bar
+  const ebX = BASE_W / 2 - 40;
+  const ebY = 4;
+  const ebW = 80;
+  const ebH = 6;
+  bctx.fillStyle = PAL.energyBase;
+  bctx.fillRect(ebX, ebY, ebW, ebH);
+  bctx.fillStyle = '#2a4a6a';
+  bctx.fillRect(ebX + 1, ebY + 1, ebW - 2, ebH - 2);
+
+  const energyPct = player.energy / player.maxEnergy;
+  const energyW = Math.floor((ebW - 2) * energyPct);
+  // Gradient energy bar
+  if (energyW > 0) {
+    const third = (ebW - 2) / 3;
+    // Warmth portion
+    bctx.fillStyle = PAL.warmGlow;
+    bctx.fillRect(ebX + 1, ebY + 1, Math.min(energyW, third), ebH - 2);
+    // Calm portion
+    if (energyW > third) {
+      bctx.fillStyle = PAL.calmIce;
+      bctx.fillRect(ebX + 1 + third, ebY + 1, Math.min(energyW - third, third), ebH - 2);
+    }
+    // Courage portion
+    if (energyW > third * 2) {
+      bctx.fillStyle = PAL.courageRed;
+      bctx.fillRect(ebX + 1 + third * 2, ebY + 1, energyW - third * 2, ebH - 2);
+    }
+  }
+
+  // Repair progress (high-res)
+  const pct = Math.floor(repairProgress * 100);
+  queueText(`修复 ${pct}%`, BASE_W - 4, 8, '#6a8aaa', 12, 'right', 1);
+
+  // Progress bar
+  bctx.fillStyle = '#1a2a3a';
+  bctx.fillRect(BASE_W - 54, 12, 50, 4);
+  bctx.fillStyle = lerpColor('#3a5a7a', '#f0c060', repairProgress);
+  bctx.fillRect(BASE_W - 53, 13, Math.floor(48 * repairProgress), 2);
+
+  // Ability indicators at bottom
+  const abilities = [
+    { key: '1', name: '温暖', color: PAL.warmGlow, cost: 25 },
+    { key: '2', name: '冷静', color: PAL.calmIce, cost: 20 },
+    { key: '3', name: '勇气', color: PAL.courageRed, cost: 30 },
+  ];
+
+  abilities.forEach((ab, i) => {
+    const ax = BASE_W / 2 - 45 + i * 30;
+    const ay = BASE_H - 14;
+    const onCooldown = player.abilityCooldown[i + 1] > 0;
+    const hasEnergy = player.energy >= ab.cost;
+
+    bctx.fillStyle = onCooldown || !hasEnergy ? '#1a2838' : ab.color;
+    bctx.globalAlpha = onCooldown ? 0.3 : (hasEnergy ? 0.8 : 0.4);
+    bctx.fillRect(ax, ay, 24, 12);
+    bctx.globalAlpha = 1;
+
+    queueText(`${ab.key} ${ab.name}`, ax + 12, ay + 6, '#e0e0e0', 11, 'center', onCooldown ? 0.4 : (hasEnergy ? 1 : 0.5));
+
+    // Cooldown overlay
+    if (onCooldown) {
+      const cdPct = player.abilityCooldown[i + 1] / [0, 30, 25, 40][i + 1];
+      bctx.fillStyle = 'rgba(0,0,0,0.5)';
+      bctx.fillRect(ax, ay, Math.floor(24 * cdPct), 12);
+    }
+  });
+
+  // Boss HP bar
+  if (boss && boss.active && !boss.defeated && player.x > 64 * TILE) {
+    const bx = BASE_W / 2 - 40;
+    const by = 20;
+    bctx.fillStyle = 'rgba(20,15,25,0.7)';
+    bctx.fillRect(bx - 2, by - 2, 84, 12);
+    bctx.fillStyle = '#2a1828';
+    bctx.fillRect(bx, by, 80, 8);
+
+    let bossHPPct;
+    if (boss.phase === 1) bossHPPct = boss.shieldHP / 3;
+    else if (boss.phase === 2) bossHPPct = 0.66;
+    else bossHPPct = (3 - boss.syllableCount) / 3 * 0.33;
+
+    bctx.fillStyle = '#8a4878';
+    bctx.fillRect(bx + 1, by + 1, Math.floor(78 * bossHPPct), 6);
+
+    queueText('噤声者', BASE_W / 2, by + 4, '#d0b8c8', 13, 'center', 1, 'rgba(100,50,80,0.4)');
+  }
+
+  // Boss unlock notification
+  if (bossUnlocked && !bossActive && repairProgress >= 0.7) {
+    const nAlpha = 0.5 + Math.sin(gameTime * 0.1) * 0.3;
+    queueText('→ 前往深处...', BASE_W / 2, BASE_H - 22, '#b090d0', 14, 'center', nAlpha, 'rgba(80,40,120,0.4)');
+  }
+}
+
+function drawWaterOverlay() {
+  const t = getRepairTint();
+  if (t >= 1) return;
+
+  // Underwater overlay effect
+  bctx.globalAlpha = 0.15 * (1 - t);
+  bctx.fillStyle = '#0a1828';
+
+  // Wavy water lines
+  for (let y = 0; y < BASE_H; y += 12) {
+    const waveX = Math.sin((y + gameTime) * 0.05) * 3;
+    bctx.fillRect(waveX, y, BASE_W, 2);
+  }
+
+  // Vignette
+  bctx.globalAlpha = 0.4 * (1 - t);
+  const vigGrad = bctx.createRadialGradient(BASE_W/2, BASE_H/2, 60, BASE_W/2, BASE_H/2, BASE_W * 0.7);
+  vigGrad.addColorStop(0, 'transparent');
+  vigGrad.addColorStop(1, '#040810');
+  bctx.fillStyle = vigGrad;
+  bctx.fillRect(0, 0, BASE_W, BASE_H);
+
+  bctx.globalAlpha = 1;
+}
+
+function drawEndScene() {
+  if (!bossDefeated) return;
+  endTimer++;
+
+  if (endTimer > 120) {
+    // Sitting scene
+    const t = Math.min(1, (endTimer - 120) / 60);
+    bctx.globalAlpha = t;
+
+    // Sunset background overlay
+    const sunGrad = bctx.createLinearGradient(0, 0, 0, BASE_H);
+    sunGrad.addColorStop(0, '#e08848');
+    sunGrad.addColorStop(0.4, '#c06838');
+    sunGrad.addColorStop(0.7, '#4a6888');
+    sunGrad.addColorStop(1, '#2a3848');
+    bctx.fillStyle = sunGrad;
+    bctx.fillRect(0, 0, BASE_W, BASE_H);
+
+    // Sun
+    bctx.fillStyle = '#f0d080';
+    bctx.beginPath();
+    bctx.arc(BASE_W * 0.65, BASE_H * 0.3, 20, 0, Math.PI * 2);
+    bctx.fill();
+
+    // Seawall
+    bctx.fillStyle = '#5a4a38';
+    bctx.fillRect(0, BASE_H * 0.65, BASE_W, BASE_H * 0.35);
+    bctx.fillStyle = '#6a5a48';
+    bctx.fillRect(0, BASE_H * 0.65, BASE_W, 4);
+
+    // Player sitting
+    const px = BASE_W * 0.4;
+    const py = BASE_H * 0.65 - 12;
+    drawPixels(bctx, px, py, PLAYER_IDLE, PLAYER_PALETTE, false);
+
+    // NPC sitting next to player
+    const nx = px + 16;
+    bctx.fillStyle = '#f0c8a0';
+    bctx.fillRect(nx + 3, py + 2, 6, 5);
+    bctx.fillStyle = '#6a4030';
+    bctx.fillRect(nx + 3, py + 2, 6, 2);
+    bctx.fillStyle = '#5888b8';
+    bctx.fillRect(nx + 2, py + 7, 8, 7);
+    bctx.fillStyle = '#485868';
+    bctx.fillRect(nx + 3, py + 14, 6, 2);
+
+    bctx.globalAlpha = 1;
+  }
+
+  if (endTimer > 240) {
+    const endAlpha = Math.min(1, (endTimer - 240) / 60);
+    queueText('谢谢你愿意听', BASE_W / 2, BASE_H * 0.5, '#f0e0c0', 20, 'center', endAlpha, 'rgba(200,160,80,0.5)', "'Ma Shan Zheng', cursive");
+  }
+
+  if (endTimer > 420) {
+    // Fade to black and show end screen
+    bctx.globalAlpha = Math.min(1, (endTimer - 420) / 120);
+    bctx.fillStyle = '#0a0e1a';
+    bctx.fillRect(0, 0, BASE_W, BASE_H);
+    bctx.globalAlpha = 1;
+
+    if (endTimer > 540) {
+      const endScreen = document.getElementById('end-screen');
+      endScreen.classList.add('show');
+      const stats = document.getElementById('end-stats');
+      stats.innerHTML = `修复进度：${Math.floor(repairProgress * 100)}%<br>` +
+        `治愈的NPC：${npcs.filter(n => n.repaired).length} / ${npcs.length}<br>` +
+        `释放的语泡：${wordBubbles.filter(b => b.activated).length} / ${wordBubbles.length}<br><br>` +
+        `有些话，说出来就好了。`;
+      gameEnded = true;
+    }
+  }
+}
+
+// ============================================================
+// HIDDEN ROOM
+// ============================================================
+function drawHiddenRoom() {
+  const rx = 78 * TILE;
+  const ry = (ROWS - 9) * TILE;
+  const sx = Math.floor(rx - camera.x);
+  const sy = Math.floor(ry - camera.y);
+
+  if (sx < -50 || sx > BASE_W + 50) return;
+
+  // Window (always visible)
+  bctx.fillStyle = '#1a2838';
+  bctx.fillRect(sx + TILE + 2, sy + 4, 12, 10);
+
+  // Through window: table, chairs, tea
+  bctx.fillStyle = '#3a2820';
+  bctx.fillRect(sx + TILE + 4, sy + 10, 8, 2); // table
+  bctx.fillStyle = '#2a1810';
+  bctx.fillRect(sx + TILE + 3, sy + 8, 2, 4); // chair 1
+  bctx.fillRect(sx + TILE + 11, sy + 8, 2, 4); // chair 2
+  // Tea cups
+  bctx.fillStyle = '#607890';
+  bctx.fillRect(sx + TILE + 5, sy + 9, 2, 1);
+  bctx.fillRect(sx + TILE + 9, sy + 9, 2, 1);
+
+  // If boss defeated, door opens
+  if (bossDefeated) {
+    // Open door indicator
+    bctx.fillStyle = '#f0d080';
+    bctx.globalAlpha = 0.5 + Math.sin(gameTime * 0.05) * 0.2;
+    bctx.fillRect(sx + TILE, sy + 16, TILE, 2);
+    bctx.globalAlpha = 1;
+
+    // Check if player is near the door
+    if (Math.abs(player.x - rx - TILE) < 20 && Math.abs(player.y - ry - 16) < 20) {
+      queueText('我一直在等你来，好好聊聊', sx + TILE + 8, sy - 8, '#f0e0c0', 13, 'center', 1, 'rgba(200,160,80,0.4)', "'Ma Shan Zheng', cursive");
+    }
+  }
+}
+
+// ============================================================
+// MAIN LOOP
+// ============================================================
+function gameLoop() {
+  if (!gameStarted || gameEnded) {
+    requestAnimationFrame(gameLoop);
+    return;
+  }
+
+  gameTime++;
+
+  // Update
+  updatePlayer(1);
+  updateEntities(1);
+  updateCamera();
+
+  // Boss logic
+  if (bossUnlocked && player.x > 64 * TILE && !boss) {
+    createBoss();
+    bossActive = true;
+  }
+  if (boss && boss.active) updateBoss(1);
+
+  // Clear buffer
+  bctx.clearRect(0, 0, BASE_W, BASE_H);
+
+  // Apply screen shake
+  let shakeX = 0, shakeY = 0;
+  if (screenShake > 0) {
+    shakeX = (Math.random() - 0.5) * screenShake;
+    shakeY = (Math.random() - 0.5) * screenShake;
+  }
+  bctx.save();
+  bctx.translate(shakeX, shakeY);
+
+  // Draw layers
+  drawBackground();
+  drawTiles();
+  drawSilenceCrystals();
+  drawSilenceValves();
+  drawEchoCorals();
+  drawWordBubbles();
+  drawNPCs();
+  drawHiddenRoom();
+  drawPlayer();
+  drawBoss();
+  drawParticles();
+  drawFloatingTexts();
+  drawWaterOverlay();
+
+  bctx.restore();
+
+  // Screen flash
+  if (screenFlash > 0) {
+    bctx.globalAlpha = screenFlash / 30 * 0.4;
+    bctx.fillStyle = screenFlashColor;
+    bctx.fillRect(0, 0, BASE_W, BASE_H);
+    bctx.globalAlpha = 1;
+  }
+
+  drawUI();
+
+  // End scene overlay
+  if (bossDefeated) drawEndScene();
+
+  // Scale buffer to main canvas
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(buf, 0, 0, BASE_W, BASE_H, 0, 0, canvas.width, canvas.height);
+
+  // Render all queued text at full resolution
+  flushTextQueue();
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ============================================================
+// INIT
+// ============================================================
+function startGame() {
+  document.getElementById('intro-screen').classList.add('hidden');
+  gameStarted = true;
+  buildWorld();
+  createEntities();
+
+  // Tutorial text
+  setTimeout(() => {
+    spawnFloatingText(player.x, player.y - 30, '用 WASD 移动，空格跳跃', '#6a9abb', 240);
+  }, 1000);
+  setTimeout(() => {
+    spawnFloatingText(player.x + 10, player.y - 40, '按 1 2 3 使用情绪能力', '#6a9abb', 240);
+  }, 4000);
+}
+
+// Start the loop
+gameLoop();
+
+</script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"75124c326cb447fe934cde04713ae013","r":1,"server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body>
+</html>
